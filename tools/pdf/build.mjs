@@ -242,7 +242,7 @@ async function collectUnit(topic) {
 const KATEX_OPTIONS = { throwOnError: false, strict: 'ignore', trust: false, output: 'html' };
 
 function renderMath(tex, displayMode) {
-  return katex.renderToString(tex, { ...KATEX_OPTIONS, displayMode });
+  return wrapCjk(katex.renderToString(tex, { ...KATEX_OPTIONS, displayMode }));
 }
 
 const displayMathExtension = {
@@ -295,15 +295,24 @@ const LANG_ALIASES = new Map([
   ['text', ''], ['txt', ''], ['promql', ''], ['redis', ''], ['output', ''], ['log', ''],
 ]);
 
+function wrapCjk(html) {
+  return html
+    .split(/(<[^>]*>)/)
+    .map((part, index) => (index % 2 === 1
+      ? part
+      : part.replace(/[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]+/g, '<span class="cjk">$&</span>')))
+    .join('');
+}
+
 function highlightCode(code, info) {
   const lang = String(info || '').trim().split(/\s+/)[0].toLowerCase();
   const resolved = LANG_ALIASES.has(lang) ? LANG_ALIASES.get(lang) : lang;
   if (resolved && hljs.getLanguage(resolved)) {
     try {
-      return hljs.highlight(code, { language: resolved, ignoreIllegals: true }).value;
+      return wrapCjk(hljs.highlight(code, { language: resolved, ignoreIllegals: true }).value);
     } catch { /* 退回纯文本 */ }
   }
-  return escapeHtml(code);
+  return wrapCjk(escapeHtml(code));
 }
 
 function buildMarked(context) {
@@ -326,6 +335,9 @@ function buildMarked(context) {
         return `<div class="mermaid" data-src="${escapeHtml(code)}">${escapeHtml(code)}</div>\n`;
       }
       return `<pre class="code-block"><code class="hljs">${highlightCode(code, info)}</code></pre>\n`;
+    },
+    codespan(text) {
+      return `<code>${wrapCjk(text)}</code>`;
     },
     link(href, title, text) {
       const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
@@ -371,6 +383,19 @@ const STYLESHEET = String.raw`
   --code-bg: #f6f8fa;
 }
 
+@font-face {
+  font-family: "Handbook Sans";
+  src: url("../../fonts/NotoSansSC-Regular.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 400;
+}
+@font-face {
+  font-family: "Handbook Sans";
+  src: url("../../fonts/NotoSansSC-Bold.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 700;
+}
+
 @page {
   size: A4;
   margin: 20mm 16mm 18mm;
@@ -384,7 +409,7 @@ html {
 body {
   margin: 0;
   color: var(--ink);
-  font-family: "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "PingFang SC", sans-serif;
+  font-family: "Handbook Sans", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "PingFang SC", sans-serif;
   font-size: 10.2pt;
   line-height: 1.78;
   text-align: justify;
@@ -536,17 +561,20 @@ pre.code-block {
   overflow-wrap: anywhere;
 }
 pre.code-block code {
-  font-family: "Noto Sans Mono CJK SC", "JetBrains Mono", "DejaVu Sans Mono", monospace;
+  font-family: "Liberation Mono", "Noto Sans Mono", monospace;
   background: none;
   padding: 0;
   font-size: inherit;
 }
 code {
-  font-family: "Noto Sans Mono CJK SC", "JetBrains Mono", "DejaVu Sans Mono", monospace;
+  font-family: "Liberation Mono", "Noto Sans Mono", monospace;
   font-size: 0.88em;
   background: #eef1f4;
   padding: 0 0.9mm;
   border-radius: 0.8mm;
+}
+.cjk {
+  font-family: "Handbook Sans", "Noto Sans CJK SC", sans-serif;
 }
 
 table {
@@ -615,10 +643,10 @@ img { max-width: 100%; }
 main { display: block; }
 `;
 
-function buildHeaderFooter(topicLabel) {
-  const font = `font-family:'Noto Sans CJK SC','Noto Sans SC',sans-serif;font-size:8px;color:#8b949e;`;
+function buildHeaderFooter(volumeName) {
+  const font = `font-family:'Liberation Sans',Arial,sans-serif;font-size:8px;color:#8b949e;`;
   const headerTemplate = `<div style="${font}width:100%;padding:0 16mm;display:flex;justify-content:space-between;align-items:center;">
-    <span>${escapeHtml(topicLabel)}</span><span>OfferPilot · 后端知识库</span>
+    <span>${escapeHtml(volumeName)}</span><span>OfferPilot · Backend Handbook</span>
   </div>`;
   const footerTemplate = `<div style="${font}width:100%;text-align:center;">
     <span class="pageNumber"></span> / <span class="totalPages"></span>
@@ -632,34 +660,72 @@ function formatDate() {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
-function renderUnitHtml(unit, labels, git) {
-  const topicLabel = labels.get(unit.topic) || cleanTitle(unit.indexTitle) || unit.topic;
+function makeVolume(unit, kind, topicLabel) {
+  const auxFile = kind === 'roadmap' ? 'ROADMAP.md' : 'QUIZ.md';
+  const filter = kind === 'main'
+    ? (doc) => !['ROADMAP.md', 'QUIZ.md'].includes(path.basename(doc.abs))
+    : (doc) => path.basename(doc.abs) === auxFile;
+
+  const docs = unit.docs
+    .filter(filter)
+    .map((doc, index) => ({ ...doc, number: index + 1 }));
+  if (!docs.length) return null;
+
+  const items = [];
+  let group = '';
+  for (const doc of docs) {
+    if (doc.group !== group) {
+      if (doc.group) items.push({ kind: 'group', label: doc.group });
+      group = doc.group;
+    }
+    items.push(doc);
+  }
+
+  const meta = {
+    main: { suffix: '', title: topicLabel, subtitle: '后端工程师深度课程 · 中文知识库', volumeLabel: '主册' },
+    roadmap: { suffix: '-roadmap', title: `${topicLabel} · 路线图`, subtitle: '学习路线与知识地图', volumeLabel: '路线图' },
+    quiz: { suffix: '-quiz', title: `${topicLabel} · 自测题库`, subtitle: '自测题与参考答案', volumeLabel: '自测题库' },
+  }[kind];
+
+  return {
+    kind,
+    topic: unit.topic,
+    docs,
+    items,
+    title: meta.title,
+    subtitle: meta.subtitle,
+    volumeLabel: meta.volumeLabel,
+    fileBase: `${unit.topic}${meta.suffix}`,
+    charCount: docs.reduce((sum, doc) => sum + doc.content.replace(/\s+/g, '').length, 0),
+  };
+}
+
+function renderVolumeHtml(volume, git) {
   const context = {
     currentDoc: null,
-    docByPath: new Map(unit.docs.map((doc) => [doc.abs, doc])),
+    docByPath: new Map(volume.docs.map((doc) => [doc.abs, doc])),
     git,
   };
   const marked = buildMarked(context);
 
-  const sections = unit.docs.map((doc) => {
+  const sections = volume.docs.map((doc) => {
     context.currentDoc = doc;
     doc.headingIds = new Set();
     let body = marked.parse(doc.content);
     body = body.replace(/<details(\s|>)/g, '<details open$1');
-    const kicker = `<div class="doc-kicker">第 ${String(doc.number).padStart(2, '0')} / ${unit.docs.length} 篇${doc.group ? ` · ${escapeHtml(doc.group)}` : ''}</div>`;
+    const kicker = `<div class="doc-kicker">第 ${String(doc.number).padStart(2, '0')} / ${String(volume.docs.length).padStart(2, '0')} 篇${doc.group ? ` · ${escapeHtml(doc.group)}` : ''}</div>`;
     return `<section class="doc" id="${doc.id}">\n${kicker}\n${body}\n</section>`;
   }).join('\n');
 
-  const toc = unit.items.map((item) => {
+  const toc = volume.items.map((item) => {
     if (item.kind === 'group') {
       return `<li class="group">${escapeHtml(item.label)}</li>`;
     }
     return `<li class="entry"><span class="idx">${String(item.number).padStart(2, '0')}</span><a href="#${item.id}">${escapeHtml(item.title)}</a></li>`;
   }).join('\n');
 
-  const wan = (unit.charCount / 10000).toFixed(1);
-  const title = topicLabel;
-  const documentTitle = `${title} · 后端工程师深度课程`;
+  const wan = (volume.charCount / 10000).toFixed(1);
+  const documentTitle = `${volume.title} · OfferPilot 后端知识库`;
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -674,12 +740,12 @@ function renderUnitHtml(unit, labels, git) {
 <main>
   <section class="cover">
     <div class="kicker">OfferPilot · Backend Handbook</div>
-    <h1>${escapeHtml(title)}</h1>
-    <p class="subtitle">后端工程师深度课程 · 中文知识库</p>
+    <h1>${escapeHtml(volume.title)}</h1>
+    <p class="subtitle">${escapeHtml(volume.subtitle)}</p>
     <div class="rule"></div>
     <dl class="meta">
-      <div><dt>专题</dt><dd>${escapeHtml(unit.topic)}</dd></div>
-      <div><dt>篇目</dt><dd>${unit.docs.length} 篇</dd></div>
+      <div><dt>卷别</dt><dd>${escapeHtml(volume.volumeLabel)}</dd></div>
+      <div><dt>篇目</dt><dd>${volume.docs.length} 篇</dd></div>
       <div><dt>规模</dt><dd>约 ${wan} 万字</dd></div>
       <div><dt>生成日期</dt><dd>${formatDate()}</dd></div>
     </dl>
@@ -734,12 +800,11 @@ async function launchBrowser(chromePath) {
   });
 }
 
-async function renderTopicPdf(unit, labels, git, browser, opts) {
-  const topicLabel = labels.get(unit.topic) || cleanTitle(unit.indexTitle) || unit.topic;
-  const buildDir = path.join(BUILD_ROOT, unit.topic);
+async function renderVolumePdf(volume, git, browser, opts) {
+  const buildDir = path.join(BUILD_ROOT, volume.fileBase);
   await fsp.mkdir(buildDir, { recursive: true });
   const htmlPath = path.join(buildDir, 'index.html');
-  await fsp.writeFile(htmlPath, renderUnitHtml(unit, labels, git), 'utf8');
+  await fsp.writeFile(htmlPath, renderVolumeHtml(volume, git), 'utf8');
 
   const page = await browser.newPage();
   const mermaidFailures = [];
@@ -759,7 +824,7 @@ async function renderTopicPdf(unit, labels, git, browser, opts) {
         startOnLoad: false,
         securityLevel: 'loose',
         theme: 'neutral',
-        fontFamily: '"Noto Sans CJK SC", "Noto Sans SC", sans-serif',
+        fontFamily: '"Handbook Sans", "Noto Sans CJK SC", "Noto Sans SC", sans-serif',
         flowchart: { htmlLabels: true, useMaxWidth: true, curve: 'basis' },
         sequence: { useMaxWidth: true },
         gantt: { useMaxWidth: true },
@@ -843,8 +908,8 @@ async function renderTopicPdf(unit, labels, git, browser, opts) {
     mermaidFailures.push(...failures);
 
     await fsp.mkdir(opts.out, { recursive: true });
-    const pdfPath = path.join(opts.out, `${unit.topic}.pdf`);
-    const { headerTemplate, footerTemplate } = buildHeaderFooter(topicLabel);
+    const pdfPath = path.join(opts.out, `${volume.fileBase}.pdf`);
+    const { headerTemplate, footerTemplate } = buildHeaderFooter(volume.fileBase);
     await page.pdf({
       path: pdfPath,
       format: 'A4',
@@ -921,30 +986,43 @@ async function main() {
   let failed = 0;
 
   try {
-    for (const topic of topics) {
-      const started = Date.now();
-      process.stdout.write(`[${results.length + 1}/${topics.length}] ${topic} ... `);
+    for (let index = 0; index < topics.length; index += 1) {
+      const topic = topics[index];
       try {
         const unit = await collectUnit(topic);
-        if (!unit.docs.length) {
-          console.log('跳过（无 Markdown）');
+        const topicLabel = labels.get(topic) || cleanTitle(unit.indexTitle) || topic;
+        const volumes = ['main', 'roadmap', 'quiz']
+          .map((kind) => makeVolume(unit, kind, topicLabel))
+          .filter(Boolean);
+        if (!volumes.length) {
+          console.log(`[${index + 1}/${topics.length}] ${topic} 跳过（无 Markdown）`);
           continue;
         }
-        const { pdfPath, mermaidFailures } = await renderTopicPdf(unit, labels, git, browser, opts);
-        const pages = pdfPageCount(pdfPath);
-        const size = formatBytes((await fsp.stat(pdfPath)).size);
-        const seconds = ((Date.now() - started) / 1000).toFixed(1);
-        console.log(`${unit.docs.length} 篇 / ${pages ?? '?'} 页 / ${size} / ${seconds}s`);
-        if (mermaidFailures.length) {
-          console.log(`  mermaid 渲染失败 ${mermaidFailures.length} 个：`);
-          for (const failure of mermaidFailures.slice(0, 5)) {
-            console.log(`  - ${failure.message} :: ${failure.source.replace(/\s+/g, ' ').slice(0, 120)}`);
+        for (const volume of volumes) {
+          const started = Date.now();
+          process.stdout.write(`[${index + 1}/${topics.length}] ${volume.fileBase} ... `);
+          try {
+            const { pdfPath, mermaidFailures } = await renderVolumePdf(volume, git, browser, opts);
+            const pages = pdfPageCount(pdfPath);
+            const size = formatBytes((await fsp.stat(pdfPath)).size);
+            const seconds = ((Date.now() - started) / 1000).toFixed(1);
+            console.log(`${volume.docs.length} 篇 / ${pages ?? '?'} 页 / ${size} / ${seconds}s`);
+            if (mermaidFailures.length) {
+              console.log(`  mermaid 渲染失败 ${mermaidFailures.length} 个：`);
+              for (const failure of mermaidFailures.slice(0, 5)) {
+                console.log(`  - ${failure.message} :: ${failure.source.replace(/\s+/g, ' ').slice(0, 120)}`);
+              }
+            }
+            results.push({ name: volume.fileBase, pdfPath, pages, size, mermaidFailures: mermaidFailures.length });
+          } catch (error) {
+            failed += 1;
+            console.log('失败');
+            console.error(error);
           }
         }
-        results.push({ topic, pdfPath, pages, size, mermaidFailures: mermaidFailures.length });
       } catch (error) {
         failed += 1;
-        console.log('失败');
+        console.log(`${topic} 失败`);
         console.error(error);
       }
     }
@@ -955,10 +1033,11 @@ async function main() {
 
   console.log('\n编译完成：');
   for (const result of results) {
-    console.log(`  pdf/${result.topic}.pdf\t${result.pages ?? '?'} 页\t${result.size}`);
+    const name = path.basename(result.pdfPath);
+    console.log(`  ${name}\t${result.pages ?? '?'} 页\t${result.size}`);
   }
   if (failed) {
-    console.error(`\n${failed} 个专题编译失败。`);
+    console.error(`\n${failed} 个文件编译失败。`);
     process.exitCode = 1;
   }
 }
